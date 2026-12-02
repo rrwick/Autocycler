@@ -244,7 +244,7 @@ enum Commands {
 
         /// Additional arguments for the task
         #[clap(long = "args", value_parser = clap::builder::NonEmptyStringValueParser::new(),
-               num_args = 1.., action = clap::ArgAction::Append, allow_hyphen_values = true)]
+               action = clap::ArgAction::Append, allow_hyphen_values = true)]
         args: Vec<String>,
     },
 

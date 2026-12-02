@@ -521,6 +521,10 @@ fn check_prefix(out_prefix: Option<PathBuf>) -> PathBuf {
         }
     }
 
+    for extension in ["fasta", "gfa", "log"] {
+        let _ = remove_file(add_extension(&prefix, extension));
+    }
+
     // Ensure that we can create/overwrite prefix.fasta
     let fasta = add_extension(&prefix, "fasta");
     let writable = match OpenOptions::new().write(true).open(&fasta) {
@@ -1045,6 +1049,17 @@ mod tests {
         let dir = tempdir().unwrap();
         let prefix = dir.path().join("abc/def/prefix");
         check_prefix(Some(prefix.clone()));
+
+        // outputs from a previous run should be deleted
+        let dir = tempdir().unwrap();
+        let prefix = dir.path().join("prefix");
+        for extension in ["fasta", "gfa", "log"] {
+            make_test_file(&add_extension(&prefix, extension), "old");
+        }
+        check_prefix(Some(prefix.clone()));
+        for extension in ["fasta", "gfa", "log"] {
+            assert!(!add_extension(&prefix, extension).exists());
+        }
 
         // no prefix provided - should fail
         assert!(panic::catch_unwind(|| {
