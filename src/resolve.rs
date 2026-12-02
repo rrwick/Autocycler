@@ -173,8 +173,7 @@ fn create_bridges(graph: &UnitigGraph, sequences: &[Sequence], anchors: &[u32], 
         let weight = sequence.consensus_weight();
         if verbose { eprintln!("{sequence} consensus weight = {weight}"); }
         if weight > 0 {
-            let path = graph.get_unitig_path_for_sequence_i32(sequence);
-            sequence_paths.extend(std::iter::repeat_n(path, weight));
+            sequence_paths.push((graph.get_unitig_path_for_sequence_i32(sequence), weight));
         }
     }
     if verbose { eprintln!(); }
@@ -240,7 +239,7 @@ fn merge_after_bridging(graph: &mut UnitigGraph) {
 
 
 fn reduce_depths(graph: &mut UnitigGraph, bridge: &Bridge) {
-    for signed_num in bridge.all_paths.iter().flatten() {
+    for signed_num in bridge.all_paths.iter().flat_map(|(path, _)| path) {
         let mut unitig = graph.unitig_index[&signed_num.unsigned_abs()].borrow_mut();
         unitig.reduce_depth_by_one();
     }
@@ -308,10 +307,13 @@ fn print_bridges(bridges: &[Bridge], verbose: bool) {
 }
 
 
-fn get_anchor_to_anchor_paths(sequence_paths: &[Vec<i32>], anchor_set: &HashSet<u32>)
-        -> Vec<Vec<i32>> {
+type WeightedPath = (Vec<i32>, usize);
+
+
+fn get_anchor_to_anchor_paths(sequence_paths: &[WeightedPath], anchor_set: &HashSet<u32>)
+        -> Vec<WeightedPath> {
     let mut anchor_to_anchor_paths = Vec::new();
-    for path in sequence_paths {
+    for (path, weight) in sequence_paths {
         let mut last_anchor_i: Option<usize> = None;
         for (i, &value) in path.iter().enumerate() {
             if anchor_set.contains(&value.unsigned_abs()) {
@@ -319,9 +321,9 @@ fn get_anchor_to_anchor_paths(sequence_paths: &[Vec<i32>], anchor_set: &HashSet<
                     let a_to_a_forward = &path[start..=i];
                     let a_to_a_reverse = reverse_path(a_to_a_forward);
                     if a_to_a_forward > &a_to_a_reverse {
-                        anchor_to_anchor_paths.push(a_to_a_forward.to_vec());
+                        anchor_to_anchor_paths.push((a_to_a_forward.to_vec(), *weight));
                     } else {
-                        anchor_to_anchor_paths.push(a_to_a_reverse);
+                        anchor_to_anchor_paths.push((a_to_a_reverse, *weight));
                     }
                 }
                 last_anchor_i = Some(i);
@@ -332,26 +334,28 @@ fn get_anchor_to_anchor_paths(sequence_paths: &[Vec<i32>], anchor_set: &HashSet<
 }
 
 
-fn group_paths_by_start_end(anchor_to_anchor_paths: Vec<Vec<i32>>)
-        -> HashMap<(i32, i32), Vec<Vec<i32>>> {
-    let mut grouped_paths: HashMap<(i32, i32), Vec<Vec<i32>>> = HashMap::new();
-    for path in anchor_to_anchor_paths {
+fn group_paths_by_start_end(anchor_to_anchor_paths: Vec<WeightedPath>)
+        -> HashMap<(i32, i32), Vec<WeightedPath>> {
+    let mut grouped_paths: HashMap<(i32, i32), Vec<WeightedPath>> = HashMap::new();
+    for (path, weight) in anchor_to_anchor_paths {
         if let (Some(&start), Some(&end)) = (path.first(), path.last()) {
-            grouped_paths.entry((start, end)).or_default().push(path);
+            grouped_paths.entry((start, end)).or_default().push((path, weight));
         }
     }
     grouped_paths
 }
 
 
-fn choose_best_path(paths: &[Vec<i32>], unitig_lengths: &HashMap<i32, u32>) -> Vec<i32> {
+fn choose_best_path(paths: &[WeightedPath], unitig_lengths: &HashMap<i32, u32>) -> Vec<i32> {
     let mut best_path: &[i32] = &[];
     let mut best_total = u32::MAX;
     let mut scored = HashSet::new();
-    for path in paths {
+    for (path, _) in paths {
         if !scored.insert(path) { continue; }
-        let total = paths.iter().filter(|other| *other != path)
-            .map(|other| global_alignment_distance(path, other, unitig_lengths)).sum();
+        let total = paths.iter().filter(|(other, _)| other != path)
+            .map(|(other, weight)| {
+                *weight as u32 * global_alignment_distance(path, other, unitig_lengths)
+            }).sum();
         if total < best_total || (total == best_total && path.as_slice() < best_path) {
             best_total = total;
             best_path = path;
@@ -388,16 +392,16 @@ fn global_alignment_distance(path_a: &[i32], path_b: &[i32], weights: &HashMap<i
 pub struct Bridge {
     start: i32,
     end: i32,
-    all_paths: Vec<Vec<i32>>,
+    all_paths: Vec<WeightedPath>,
     best_path: Vec<i32>,
     conflicting: bool,
 }
 
 impl Bridge {
-    fn new(start: i32, end: i32, mut all_paths: Vec<Vec<i32>>, unitig_lengths: &HashMap<i32, u32>)
-            -> Self {
+    fn new(start: i32, end: i32, mut all_paths: Vec<WeightedPath>,
+           unitig_lengths: &HashMap<i32, u32>) -> Self {
         // Remove the start and end unitigs from the paths.
-        for path in &mut all_paths {
+        for (path, _) in &mut all_paths {
             path.remove(0);
             path.pop();
         }
@@ -416,7 +420,7 @@ impl Bridge {
     }
 
     fn depth(&self) -> usize {
-        self.all_paths.len()
+        self.all_paths.iter().map(|(_, weight)| weight).sum()
     }
 }
 
@@ -464,31 +468,59 @@ mod tests {
     use maplit::hashmap;
     use super::*;
 
+    fn unweighted(paths: Vec<Vec<i32>>) -> Vec<WeightedPath> {
+        paths.into_iter().map(|path| (path, 1)).collect()
+    }
+
     #[test]
     fn test_get_anchor_to_anchor_paths() {
-        let sequence_paths = vec![vec![1, -10, 4, 6, -5, -2, -9, 3, 8, -7],
-                                  vec![-2, -9, 12, 8, -7, 1, -10, 4, 6, -5],
-                                  vec![7, -8, -3, 9, 2, 11, -6, -4, 10, -1]];
+        let sequence_paths = vec![(vec![1, -10, 4, 6, -5, -2, -9, 3, 8, -7], 1),
+                                  (vec![-2, -9, 12, 8, -7, 1, -10, 4, 6, -5], 2),
+                                  (vec![7, -8, -3, 9, 2, 11, -6, -4, 10, -1], 1)];
         let anchor_set: HashSet<u32> = HashSet::from([1, 2, 6, 8]);
         let anchor_to_anchor_paths = get_anchor_to_anchor_paths(&sequence_paths, &anchor_set);
         assert_eq!(anchor_to_anchor_paths,
-                   vec![vec![1, -10, 4, 6], vec![6, -5, -2], vec![-2, -9, 3, 8],
-                        vec![-2, -9, 12, 8], vec![8, -7, 1], vec![1, -10, 4, 6],
-                        vec![-2, -9, 3, 8], vec![6, -11, -2], vec![1, -10, 4, 6]]);
+                   vec![(vec![1, -10, 4, 6], 1), (vec![6, -5, -2], 1), (vec![-2, -9, 3, 8], 1),
+                        (vec![-2, -9, 12, 8], 2), (vec![8, -7, 1], 2), (vec![1, -10, 4, 6], 2),
+                        (vec![-2, -9, 3, 8], 1), (vec![6, -11, -2], 1), (vec![1, -10, 4, 6], 1)]);
     }
 
     #[test]
     fn test_group_paths_by_start_end() {
-        let anchor_to_anchor_paths = vec![vec![1, -10, 4, 6], vec![6, -5, -2], vec![-2, -9, 3, 8],
-                                          vec![-2, -9, 12, 8], vec![8, -7, 1], vec![1, -10, 4, 6],
-                                          vec![-2, -9, 3, 8], vec![6, -11, -2], vec![1, -10, 4, 6]];
+        let anchor_to_anchor_paths = vec![(vec![1, -10, 4, 6], 1), (vec![6, -5, -2], 1),
+                                          (vec![-2, -9, 3, 8], 1), (vec![-2, -9, 12, 8], 2),
+                                          (vec![8, -7, 1], 2), (vec![1, -10, 4, 6], 2),
+                                          (vec![-2, -9, 3, 8], 1), (vec![6, -11, -2], 1),
+                                          (vec![1, -10, 4, 6], 1)];
         let grouped_paths = group_paths_by_start_end(anchor_to_anchor_paths);
 
         assert_eq!(grouped_paths,
-                   hashmap!{(1, 6) => vec![vec![1, -10, 4, 6], vec![1, -10, 4, 6], vec![1, -10, 4, 6]],
-                            (6, -2) => vec![vec![6, -5, -2], vec![6, -11, -2]],
-                            (-2, 8) => vec![vec![-2, -9, 3, 8], vec![-2, -9, 12, 8], vec![-2, -9, 3, 8]],
-                            (8, 1) => vec![vec![8, -7, 1]]});
+                   hashmap!{(1, 6) => vec![(vec![1, -10, 4, 6], 1), (vec![1, -10, 4, 6], 2),
+                                           (vec![1, -10, 4, 6], 1)],
+                            (6, -2) => vec![(vec![6, -5, -2], 1), (vec![6, -11, -2], 1)],
+                            (-2, 8) => vec![(vec![-2, -9, 3, 8], 1), (vec![-2, -9, 12, 8], 2),
+                                            (vec![-2, -9, 3, 8], 1)],
+                            (8, 1) => vec![(vec![8, -7, 1], 2)]});
+    }
+
+    #[test]
+    fn test_weighted_bridge() {
+        let unitig_lengths = hashmap!{12 => 10, 17 => 10};
+        let paths = vec![(vec![1, 12, 2], 1), (vec![1, 12, 2], 1), (vec![1, 17, 2], 3)];
+        let bridge = Bridge::new(1, 2, paths, &unitig_lengths);
+        assert_eq!(bridge.depth(), 5);
+        assert_eq!(bridge.best_path, vec![17]);
+    }
+
+    #[test]
+    fn test_reduce_depths_ignores_weights() {
+        let gfa_lines: Vec<String> = ["S\t1\tACGT\tDP:f:3", "S\t2\tGGCC\tDP:f:6",
+                                      "S\t3\tTTAA\tDP:f:3"].map(String::from).to_vec();
+        let (mut graph, _) = UnitigGraph::from_gfa_lines(&gfa_lines);
+        let paths = vec![(vec![1, 2, 3], 1), (vec![1, 2, 3], 1), (vec![1, 2, 3], 4)];
+        let bridge = Bridge::new(1, 3, paths, &hashmap!{2 => 4});
+        reduce_depths(&mut graph, &bridge);
+        assert_eq!(graph.unitig_index[&2].borrow().depth, 3.0);
     }
 
     #[test]
@@ -499,7 +531,7 @@ mod tests {
                          vec![1, 12, -23, -8, 41, 2],
                          vec![1, 12, -23, -8, 41, 2],
                          vec![1, 12, 17, 123, 41, 2]];
-        let bridge = Bridge::new(1, 2, paths, &unitig_lengths);
+        let bridge = Bridge::new(1, 2, unweighted(paths), &unitig_lengths);
         assert_eq!(bridge.rev_start(), -2);
         assert_eq!(bridge.depth(), 4);
     }
@@ -508,11 +540,11 @@ mod tests {
     fn test_determine_ambiguity_1() {
         let unitig_lengths = hashmap!{1 => 10, 2 => 10, 4 => 10, 5 => 10,
                                       6 => 10, 11 => 10, 12 => 10};
-        let bridge_a = Bridge::new(1, -2, vec![vec![1, 12, 2]], &unitig_lengths);
-        let bridge_b = Bridge::new(-2, 5, vec![vec![-2, 6, 5]], &unitig_lengths);
-        let bridge_c = Bridge::new(4, -5, vec![vec![4, -5]], &unitig_lengths);
-        let bridge_d = Bridge::new(-4, 6, vec![vec![-4, 12, 6]], &unitig_lengths);
-        let bridge_e = Bridge::new(-1, -6, vec![vec![-1, 11, -6]], &unitig_lengths);
+        let bridge_a = Bridge::new(1, -2, unweighted(vec![vec![1, 12, 2]]), &unitig_lengths);
+        let bridge_b = Bridge::new(-2, 5, unweighted(vec![vec![-2, 6, 5]]), &unitig_lengths);
+        let bridge_c = Bridge::new(4, -5, unweighted(vec![vec![4, -5]]), &unitig_lengths);
+        let bridge_d = Bridge::new(-4, 6, unweighted(vec![vec![-4, 12, 6]]), &unitig_lengths);
+        let bridge_e = Bridge::new(-1, -6, unweighted(vec![vec![-1, 11, -6]]), &unitig_lengths);
         let mut bridges = vec![bridge_a, bridge_b, bridge_c, bridge_d, bridge_e];
         determine_ambiguity(&mut bridges);
         assert!(!bridges[0].conflicting);
@@ -526,14 +558,14 @@ mod tests {
     fn test_determine_ambiguity_2() {
         let unitig_lengths = hashmap!{1 => 10, 2 => 10, 4 => 10, 5 => 10, 6 => 10, 7 => 10,
                                       8 => 10, 9 => 10, 11 => 10, 12 => 10, 13 => 10, 14 => 10};
-        let bridge_a = Bridge::new(1, -2, vec![vec![1, 12, 2]], &unitig_lengths);
-        let bridge_b = Bridge::new(-2, 5, vec![vec![-2, 6, 5]], &unitig_lengths);
-        let bridge_c = Bridge::new(4, -5, vec![vec![4, -5]], &unitig_lengths);
-        let bridge_d = Bridge::new(-4, 6, vec![vec![-4, 12, 6]], &unitig_lengths);
-        let bridge_e = Bridge::new(-1, -6, vec![vec![-1, 11, -6]], &unitig_lengths);
-        let bridge_f = Bridge::new(-4, 7, vec![vec![-4, 13, 7]], &unitig_lengths);
-        let bridge_g = Bridge::new(1, 8, vec![vec![1, 14, 8]], &unitig_lengths);
-        let bridge_h = Bridge::new(4, -8, vec![vec![4, 9, -8]], &unitig_lengths);
+        let bridge_a = Bridge::new(1, -2, unweighted(vec![vec![1, 12, 2]]), &unitig_lengths);
+        let bridge_b = Bridge::new(-2, 5, unweighted(vec![vec![-2, 6, 5]]), &unitig_lengths);
+        let bridge_c = Bridge::new(4, -5, unweighted(vec![vec![4, -5]]), &unitig_lengths);
+        let bridge_d = Bridge::new(-4, 6, unweighted(vec![vec![-4, 12, 6]]), &unitig_lengths);
+        let bridge_e = Bridge::new(-1, -6, unweighted(vec![vec![-1, 11, -6]]), &unitig_lengths);
+        let bridge_f = Bridge::new(-4, 7, unweighted(vec![vec![-4, 13, 7]]), &unitig_lengths);
+        let bridge_g = Bridge::new(1, 8, unweighted(vec![vec![1, 14, 8]]), &unitig_lengths);
+        let bridge_h = Bridge::new(4, -8, unweighted(vec![vec![4, 9, -8]]), &unitig_lengths);
         let mut bridges = vec![bridge_a, bridge_b, bridge_c, bridge_d,
                                bridge_e, bridge_f, bridge_g, bridge_h];
         determine_ambiguity(&mut bridges);
@@ -551,10 +583,10 @@ mod tests {
     fn test_cull_ambiguity() {
         let lengths = HashMap::new();
         let mut bridges = vec![
-            Bridge::new(2, 3, vec![vec![2, 3]; 2], &lengths),
-            Bridge::new(1, 3, vec![vec![1, 3]; 2], &lengths),
-            Bridge::new(1, 4, vec![vec![1, 4]], &lengths),
-            Bridge::new(-2, 5, vec![vec![-2, 5]], &lengths),
+            Bridge::new(2, 3, unweighted(vec![vec![2, 3]; 2]), &lengths),
+            Bridge::new(1, 3, unweighted(vec![vec![1, 3]; 2]), &lengths),
+            Bridge::new(1, 4, unweighted(vec![vec![1, 4]]), &lengths),
+            Bridge::new(-2, 5, unweighted(vec![vec![-2, 5]]), &lengths),
         ];
         determine_ambiguity(&mut bridges);
         assert_eq!(cull_ambiguity(&mut bridges, false), 2);
@@ -568,8 +600,8 @@ mod tests {
     #[test]
     fn test_hairpin_and_circular_bridge_conflicts() {
         let lengths = HashMap::new();
-        let mut bridges = vec![Bridge::new(1, -1, vec![vec![1, -1]], &lengths),
-                               Bridge::new(2, 2, vec![vec![2, 2]], &lengths)];
+        let mut bridges = vec![Bridge::new(1, -1, unweighted(vec![vec![1, -1]]), &lengths),
+                               Bridge::new(2, 2, unweighted(vec![vec![2, 2]]), &lengths)];
         determine_ambiguity(&mut bridges);
         assert!(bridges[0].conflicting);
         assert!(!bridges[1].conflicting);
@@ -579,9 +611,10 @@ mod tests {
 
     #[test]
     fn test_best_path_with_empty_alternative() {
-        let bridge = Bridge::new(1, 2, vec![vec![1, 3, 2], vec![1, 2]], &hashmap!{3 => 10});
+        let paths = unweighted(vec![vec![1, 3, 2], vec![1, 2]]);
+        let bridge = Bridge::new(1, 2, paths, &hashmap!{3 => 10});
         assert!(bridge.best_path.is_empty());
-        assert_eq!(bridge.all_paths, vec![vec![3], vec![]]);
+        assert_eq!(bridge.all_paths, vec![(vec![3], 1), (vec![], 1)]);
         assert_eq!(bridge.depth(), 2);
     }
 
@@ -595,7 +628,7 @@ mod tests {
                          vec![1, 12, -23, -8, 41, 2],
                          vec![1, 12, -23, -8, 41, 2],
                          vec![1, 12, 17, 123, 41, 2]];
-        let bridge = Bridge::new(1, 2, paths, &unitig_lengths);
+        let bridge = Bridge::new(1, 2, unweighted(paths), &unitig_lengths);
         assert_eq!(bridge.best_path, vec![12, -23, -8, 41]);
     }
 
@@ -609,7 +642,7 @@ mod tests {
                          vec![1, 12, -23, -8, 41, 2],
                          vec![1, 12, -23, -8, 41, 2],
                          vec![1, 12, 17, 123, 41, 2]];
-        let bridge = Bridge::new(1, 2, paths, &unitig_lengths);
+        let bridge = Bridge::new(1, 2, unweighted(paths), &unitig_lengths);
         assert_eq!(bridge.best_path, vec![12, -23, -8, 41]);
     }
 
@@ -634,7 +667,7 @@ mod tests {
                          vec![1, 2, 3, 15, 5, 6, 7, 8, 9, 10, 11, 12],
                          vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
                          vec![1, 2, 3, 4, 5, 6, 7, 19, 9, 10, 11, 12]];
-        let bridge = Bridge::new(1, 2, paths, &unitig_lengths);
+        let bridge = Bridge::new(1, 2, unweighted(paths), &unitig_lengths);
         assert_eq!(bridge.best_path, vec![2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     }
 
