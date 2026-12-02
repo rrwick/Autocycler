@@ -26,6 +26,9 @@ pub fn clean(in_gfa: PathBuf, out_gfa: PathBuf, remove: Option<String>, duplicat
     starting_message();
     let remove = parse_node_numbers(remove);
     let duplicate = parse_node_numbers(duplicate);
+    if let Some(tig) = remove.iter().find(|&tig| duplicate.contains(tig)) {
+        quit_with_error(&format!("tig {tig} cannot be both removed and duplicated"));
+    }
     print_settings(&in_gfa, &out_gfa, &remove, &duplicate);
     let (mut graph, _) = UnitigGraph::load_gfa_with_summary(&in_gfa);
     check_tig_numbers_are_valid(&in_gfa, &graph, &remove);

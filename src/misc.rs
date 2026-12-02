@@ -516,12 +516,16 @@ pub fn reverse_path(path: &[i32]) -> Vec<i32> {
 }
 
 
-pub fn parse_node_numbers<T: std::str::FromStr + Ord>(numbers: Option<String>) -> Vec<T> {
+pub fn parse_node_numbers<T: std::str::FromStr + Ord + std::fmt::Display>(numbers: Option<String>)
+        -> Vec<T> {
     let Some(numbers) = numbers else { return Vec::new(); };
     let mut numbers: Vec<T> = numbers.replace(' ', "").split(',')
         .map(|s| s.parse().unwrap_or_else(|_| quit_with_error(
             &format!("failed to parse '{s}' as a node number")))).collect();
     numbers.sort();
+    if let Some(pair) = numbers.windows(2).find(|pair| pair[0] == pair[1]) {
+        quit_with_error(&format!("node number {} is repeated", pair[0]));
+    }
     numbers
 }
 
@@ -772,7 +776,7 @@ mod tests {
         assert_eq!(parse_node_numbers::<u16>(None), Vec::<u16>::new());
         assert_eq!(parse_node_numbers::<u32>(None), Vec::<u32>::new());
         for (input, expected) in [("1,2,3", vec![1, 2, 3]), ("4, 5, 6", vec![4, 5, 6]),
-                                   ("  5 , 10 ,15 ", vec![5, 10, 15]), ("3,1,3,0", vec![0, 1, 3, 3])] {
+                                   ("  5 , 10 ,15 ", vec![5, 10, 15]), ("3,1,0", vec![0, 1, 3])] {
             assert_eq!(parse_node_numbers::<u32>(Some(input.to_string())), expected);
             assert_eq!(parse_node_numbers::<u16>(Some(input.to_string())),
                        expected.iter().map(|&n| n as u16).collect::<Vec<_>>());
@@ -783,6 +787,8 @@ mod tests {
         }
         assert_panics_with(|| { parse_node_numbers::<u16>(Some("65536".to_string())); },
                            "failed to parse '65536' as a node number");
+        assert_panics_with(|| { parse_node_numbers::<u32>(Some("3,1,3,0".to_string())); },
+                           "node number 3 is repeated");
         assert_eq!(parse_node_numbers::<u32>(Some("65536,4294967295".to_string())), vec![65536, u32::MAX]);
     }
 
