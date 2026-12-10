@@ -28,7 +28,7 @@ use crate::unitig_graph::UnitigGraph;
 
 
 pub fn cluster(autocycler_dir: PathBuf, cutoff: f64, min_assemblies_option: Option<usize>,
-               max_contigs: u32, manual_clusters: Option<String>) {
+               max_contigs: u32, manual_clusters: Option<String>, no_refine: bool) {
     let gfa = autocycler_dir.join("input_assemblies.gfa");
     let clustering_dir = autocycler_dir.join("clustering");
     let pairwise_phylip = clustering_dir.join("pairwise_distances.phylip");
@@ -44,7 +44,7 @@ pub fn cluster(autocycler_dir: PathBuf, cutoff: f64, min_assemblies_option: Opti
     let min_assemblies = set_min_assemblies(min_assemblies_option, &sequences);
     let manual_clusters = parse_node_numbers(manual_clusters);
     print_settings(&autocycler_dir, cutoff, min_assemblies, min_assemblies_option, max_contigs,
-                   &manual_clusters);
+                   &manual_clusters, no_refine);
     check_sequence_count(&sequences, max_contigs);
     let asymmetrical_distances = pairwise_contig_distances(&graph, &sequences, &pairwise_phylip);
     let symmetrical_distances = make_symmetrical_distances(&asymmetrical_distances, &sequences);
@@ -52,7 +52,7 @@ pub fn cluster(autocycler_dir: PathBuf, cutoff: f64, min_assemblies_option: Opti
     normalise_tree(&mut tree);
     save_tree_to_newick(&tree, &sequences, &clustering_newick);
     let qc_results = generate_clusters(&tree, &mut sequences, &asymmetrical_distances, cutoff,
-                                       min_assemblies, &manual_clusters);
+                                       min_assemblies, &manual_clusters, no_refine);
     save_clusters(&sequences, &qc_results, &clustering_dir, &gfa_lines);
     save_data_to_tsv(&sequences, &qc_results, &clustering_tsv);
     let metrics = clustering_metrics(&sequences, &qc_results);
@@ -94,7 +94,8 @@ fn finished_message(pairwise_phylip: &Path, clustering_newick: &Path, clustering
 
 
 fn print_settings(autocycler_dir: &Path, cutoff: f64, min_assemblies: usize,
-                  min_assemblies_option: Option<usize>, max_contigs: u32, manual_clusters: &[u16]) {
+                  min_assemblies_option: Option<usize>, max_contigs: u32, manual_clusters: &[u16],
+                  no_refine: bool) {
     eprintln!("Settings:");
     eprintln!("  --autocycler_dir {}", autocycler_dir.display());
     eprintln!("  --cutoff {}", format_float(cutoff));
@@ -107,6 +108,9 @@ fn print_settings(autocycler_dir: &Path, cutoff: f64, min_assemblies: usize,
     if !manual_clusters.is_empty() {
         eprintln!("  --manual {}", manual_clusters.iter().map(|c| c.to_string())
                                                   .collect::<Vec<String>>().join(","));
+    }
+    if no_refine {
+        eprintln!("  --no_refine");
     }
     eprintln!();
 }
@@ -443,10 +447,14 @@ fn scale_node_distance(node: &mut TreeNode, scaling_factor: f64) {
 
 fn generate_clusters(tree: &TreeNode, sequences: &mut [Sequence],
                      distances: &HashMap<(u16, u16), f64>, cutoff: f64, min_assemblies: usize,
-                     manual_clusters: &[u16]) -> HashMap<u16, ClusterQC> {
+                     manual_clusters: &[u16], no_refine: bool) -> HashMap<u16, ClusterQC> {
     let clusters = if manual_clusters.is_empty() {
         let auto_clusters = tree.automatic_clustering(cutoff);
-        refine_auto_clusters(tree, sequences, distances, &auto_clusters, cutoff, min_assemblies)
+        if no_refine {
+            auto_clusters
+        } else {
+            refine_auto_clusters(tree, sequences, distances, &auto_clusters, cutoff, min_assemblies)
+        }
     } else {
         tree.manual_clustering(cutoff, manual_clusters)
     };

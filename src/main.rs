@@ -111,6 +111,10 @@ enum Commands {
         /// manually define clusters using tree node numbers [default: automatic]
         #[clap(long = "manual", hide_default_value = true)]
         manual: Option<String>,
+
+        /// don't split automatic clusters to improve the clustering score
+        #[clap(long = "no_refine")]
+        no_refine: bool,
     },
 
     /// combine Autocycler GFAs into one assembly
@@ -342,8 +346,10 @@ fn main() {
     match cli.command {
         Commands::Clean { in_gfa, out_gfa, remove, duplicate, min_depth } =>
             clean::clean(in_gfa, out_gfa, remove, duplicate, min_depth),
-        Commands::Cluster { autocycler_dir, cutoff, min_assemblies, max_contigs, manual } =>
-            cluster::cluster(autocycler_dir, cutoff, min_assemblies, max_contigs, manual),
+        Commands::Cluster { autocycler_dir, cutoff, min_assemblies, max_contigs, manual,
+                            no_refine } =>
+            cluster::cluster(autocycler_dir, cutoff, min_assemblies, max_contigs, manual,
+                             no_refine),
         Commands::Combine { autocycler_dir, in_gfas, reads, depth_kmer, threads } =>
             combine::combine(autocycler_dir, in_gfas, reads, depth_kmer, threads),
         Commands::Compress { assemblies_dir, autocycler_dir, kmer, max_contigs, threads } =>
